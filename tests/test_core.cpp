@@ -108,17 +108,35 @@ void test_adaptive_triggers() {
     CHECK(cmd->mode == bsb::TriggerMode::SniperBreak);
     CHECK(cmd->params[2] == 64);
 
-    // Engine keeps active effect when 0x00 no-op block arrives
+    // Engine keeps active effect when 0x00 is briefly interleaved (<120ms),
+    // and clears after 120ms when a WebHID tester turns triggers off via 0x00.
     bsb::AdaptiveTriggerEngine eng;
     auto c1 = eng.apply_effect(1, weapon, 100);
     CHECK(c1.has_value() && c1->mode == bsb::TriggerMode::SniperBreak);
     std::array<std::uint8_t, 11> noop{};
     CHECK(!eng.apply_effect(1, noop, 120).has_value());
+    CHECK(!eng.step(1, 0, 150).has_value()); // still within 120ms debounce
+    // Interleaved active effect cancels pending clear
+    CHECK(!eng.apply_effect(1, weapon, 160).has_value());
+    CHECK(!eng.step(1, 0, 300).has_value());
+    // Sustained 0x00 clear (e.g. online DualSense tester "Off") releases after 120ms
+    CHECK(!eng.apply_effect(1, noop, 320).has_value());
+    auto c_zero_off = eng.step(1, 0, 450);
+    CHECK(c_zero_off.has_value() && c_zero_off->mode == bsb::TriggerMode::Normal);
+    // Re-engaging the same weapon effect afterwards works
+    auto c_reengage = eng.apply_effect(1, weapon, 500);
+    CHECK(c_reengage.has_value() && c_reengage->mode == bsb::TriggerMode::SniperBreak);
+    // Extended Off (0x20) clears immediately
+    std::array<std::uint8_t, 11> off20{};
+    off20[0] = 0x20;
+    auto c_off20 = eng.apply_effect(1, off20, 520);
+    CHECK(c_off20.has_value() && c_off20->mode == bsb::TriggerMode::Normal);
 
-    // Off (0x05) clears trigger
+    // Off (0x05) clears trigger immediately
+    CHECK(eng.apply_effect(1, weapon, 540).has_value());
     std::array<std::uint8_t, 11> off{};
     off[0] = 0x05;
-    auto c_off = eng.apply_effect(1, off, 140);
+    auto c_off = eng.apply_effect(1, off, 560);
     CHECK(c_off.has_value() && c_off->mode == bsb::TriggerMode::Normal);
 
     // Dynamic Bow emulation (0x22): draw -> rupture -> rearm

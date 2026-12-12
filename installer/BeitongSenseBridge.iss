@@ -41,7 +41,7 @@ UninstallDisplayIcon={app}\{#MyAppExeName}
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "autostart"; Description: "Start {#MyAppName} automatically at Windows logon (elevated, no UAC prompt)"; GroupDescription: "Startup:"
+Name: "autostart"; Description: "Start {#MyAppName} automatically at Windows logon (elevated, no UAC prompt)"; GroupDescription: "Startup:"; Flags: unchecked
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 
 [Files]
@@ -77,16 +77,43 @@ var
   InstallUsbIp: Boolean;
   DriverRebootRequired: Boolean;
 
+function ResolveSystemRootPath(const RawPath: String): String;
+var
+  Lower: String;
+begin
+  Result := RawPath;
+  Lower := LowerCase(RawPath);
+  if Pos('\systemroot\', Lower) = 1 then
+    Result := ExpandConstant('{win}\') + Copy(RawPath, Length('\systemroot\') + 1, MaxInt)
+  else if Pos('system32\', Lower) = 1 then
+    Result := ExpandConstant('{win}\') + RawPath;
+end;
+
+function IsKernelServicePresent(const ServiceName: String): Boolean;
+var
+  ImagePath: String;
+  Resolved: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\' + ServiceName, 'ImagePath', ImagePath) then
+    Exit;
+  Resolved := ResolveSystemRootPath(Trim(ImagePath));
+  Result := FileExists(Resolved);
+end;
+
 function IsHidHideInstalled: Boolean;
 begin
-  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\HidHide') and
-            FileExists(ExpandConstant('{sys}\drivers\HidHide.sys'));
+  Result := IsKernelServicePresent('HidHide') or
+            RegKeyExists(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{01E0AB21-D1CC-42B4-9DFF-84FFE4F26DAF}');
 end;
 
 function IsUsbIpInstalled: Boolean;
 begin
-  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\usbip2_ude') and
-            FileExists(ExpandConstant('{sys}\drivers\usbip2_ude.sys'));
+  // usbip2_ude.sys resides in System32\DriverStore\FileRepository\..., NOT System32\drivers\.
+  // Also check the USBip Uninstall key so we never trigger USBip's nested upgrade/uninstall hang.
+  Result := IsKernelServicePresent('usbip2_ude') or
+            RegKeyExists(HKLM64, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1') or
+            RegKeyExists(HKLM32, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{199505b0-b93d-4521-a8c7-897818e0205a}_is1');
 end;
 
 function NeedsHidHide: Boolean;
@@ -101,9 +128,9 @@ end;
 
 procedure CheckDriverRestartNeeded(DriverName: String);
 begin
-  // Freshly installed kernel drivers (especially HidHide) generally require a reboot
-  // to attach cleanly to existing HID/XInput device stacks.
-  if DriverName = 'HidHide' then
+  // Freshly installed kernel drivers (HidHide / usbip-win2) may require a reboot
+  // to activate their PnP interfaces cleanly.
+  if (DriverName = 'HidHide') or (DriverName = 'usbip-win2') then
     DriverRebootRequired := True;
 end;
 
@@ -120,11 +147,19 @@ end;
 function PrepareToInstall(var NeedsRestartFlag: Boolean): String;
 var
   ResultCode: Integer;
+  I: Integer;
 begin
-  // Gracefully stop any running BeitongSenseBridge instance before replacing the binary
+  // Request graceful shutdown first so BeitongSenseBridge cleanly restores HidHide
+  // and unplugs the virtual DualSense before we replace the executable.
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(400);
+  for I := 1 to 10 do
+  begin
+    Sleep(250);
+    if Exec(ExpandConstant('{sys}\cmd.exe'), '/C tasklist /FI "IMAGENAME eq {#MyAppExeName}" | find /I "{#MyAppExeName}" >NUL', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode <> 0) then
+      Break;
+  end;
   Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM {#MyAppExeName} /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(200);
   Result := '';
 end;
 

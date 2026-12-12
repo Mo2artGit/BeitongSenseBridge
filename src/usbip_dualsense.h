@@ -16,6 +16,7 @@
 namespace bsb {
 
 [[nodiscard]] bool is_usbip_driver_installed() noexcept;
+[[nodiscard]] bool is_usbip_service_registered() noexcept;
 [[nodiscard]] bool is_virtual_dualsense_present() noexcept;
 
 // Pure-helper functions exposed for unit testing

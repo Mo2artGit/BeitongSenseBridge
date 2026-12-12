@@ -357,8 +357,18 @@ bool trigger_effect_zones(const std::array<std::uint8_t, 11>& effect,
 
 bool is_usbip_driver_installed() noexcept {
     // Check the live VHCI device interface rather than only the Services registry key,
-    // which can linger after uninstall until reboot.
+    // which can linger after uninstall or before a pending reboot.
     return !find_vhci_device_path().empty();
+}
+
+bool is_usbip_service_registered() noexcept {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\usbip2_ude",
+                      0, KEY_READ, &key) == ERROR_SUCCESS) {
+        RegCloseKey(key);
+        return true;
+    }
+    return false;
 }
 
 bool is_virtual_dualsense_present() noexcept {
@@ -396,7 +406,7 @@ bool is_virtual_dualsense_present() noexcept {
 bool parse_dualsense_output_report(
     const std::uint8_t* data, std::size_t len, DualSenseHidFeedback& out) noexcept {
     if (!data) return false;
-    if (len >= 48 && data[0] == 0x02) {
+    if (len >= 33 && data[0] == 0x02) {
         data += 1;
         len -= 1;
     } else if (len >= 78 && data[0] == 0x31) {
@@ -405,7 +415,7 @@ bool parse_dualsense_output_report(
     } else {
         return false;
     }
-    if (len < 47) return false;
+    if (len < 32) return false;
 
     out = DualSenseHidFeedback{};
     out.enable_bits1 = data[0];
@@ -414,8 +424,8 @@ bool parse_dualsense_output_report(
     out.rumble_left = data[3];
     std::memcpy(out.right_trigger.data(), data + 10, 11);
     std::memcpy(out.left_trigger.data(), data + 21, 11);
-    out.host_timestamp = read_le32(data + 32);
-    out.enable_bits3 = data[38];
+    if (len >= 36) out.host_timestamp = read_le32(data + 32);
+    if (len >= 39) out.enable_bits3 = data[38];
     return true;
 }
 
@@ -1294,7 +1304,7 @@ void NativeUsbipDualSense::handle_ep0(const std::uint8_t setup[8],
                 std::lock_guard lock(state_mutex_);
                 subcommand_[0] = out_data[1];
                 subcommand_[1] = out_data[2];
-            } else if (rtype == 0x02 && rid == 0x02 && out_len >= 48) {
+            } else if (rtype == 0x02 && rid == 0x02 && out_len >= 33) {
                 handle_hid_output(out_data, out_len);
             }
         }

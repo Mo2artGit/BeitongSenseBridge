@@ -266,7 +266,7 @@ std::optional<ForceTriggerCommand> translate_adaptive_trigger(
         return *f == 0 ? make_cmd(side, TriggerMode::Normal)
                        : make_cmd(side, TriggerMode::SniperBreak, {e[1], len, *f, 0});
     }
-    if (type == 0x05) {
+    if (type == 0x05 || type == 0x20) {
         return make_cmd(side, TriggerMode::Normal);
     }
     if (type == 0x06) {
@@ -289,11 +289,17 @@ std::optional<ForceTriggerCommand> AdaptiveTriggerEngine::apply_effect(
     if (side > 1) return std::nullopt;
     auto& st = sides_[side];
 
-    // DualSense games (e.g. Call of Duty) interleave empty 0x00 blocks with active effects;
-    // keep the active effect instead of releasing.
+    // WebHID / DualSense testers often turn adaptive triggers off by sending 0x00,
+    // while some games (e.g. Call of Duty) briefly interleave 0x00 between active frames.
+    // Debounce 0x00 clears by 120 ms so testers release cleanly without game oscillation.
     if (effect[0] == 0x00) {
+        if (st.last_cmd && st.last_cmd->mode != TriggerMode::Normal && st.pending_clear_at_ms == 0) {
+            st.pending_clear_at_ms = now_ms + 120u;
+        }
         return std::nullopt;
     }
+
+    st.pending_clear_at_ms = 0;
 
     if (st.has_effect && st.raw_effect == effect) {
         return std::nullopt;
@@ -408,6 +414,21 @@ std::optional<ForceTriggerCommand> AdaptiveTriggerEngine::step(
     if (side > 1) return std::nullopt;
     auto& st = sides_[side];
     st.last_pos = trigger_pos;
+
+    if (st.pending_clear_at_ms != 0 && now_ms >= st.pending_clear_at_ms) {
+        st.pending_clear_at_ms = 0;
+        st.has_effect = false;
+        st.raw_effect.fill(0);
+        st.bow.reset();
+        st.zone.reset();
+        st.periodic.reset();
+        const auto off = make_cmd(side, TriggerMode::Normal);
+        if (!st.last_cmd || *st.last_cmd != off) {
+            st.last_cmd = off;
+            return off;
+        }
+        return std::nullopt;
+    }
 
     std::optional<ForceTriggerCommand> next;
 

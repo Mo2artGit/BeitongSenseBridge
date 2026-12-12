@@ -218,7 +218,10 @@ bool BridgeSession::run_single_session() noexcept {
         return true;
     }
     if (!is_usbip_driver_installed()) {
-        publish_status(BridgeState::Error, "usbip-win2 driver (usbip2_ude) missing. Install usbip-win2 first.");
+        publish_status(BridgeState::Error,
+                       is_usbip_service_registered()
+                           ? "usbip-win2 is installed but not loaded yet. Restart Windows (or re-enable 'USBip 3.X Emulated Host Controller' in Device Manager)."
+                           : "usbip-win2 driver (usbip2_ude) missing. Install usbip-win2 first.");
         return true;
     }
 

@@ -85,6 +85,7 @@ private:
         std::optional<BowState> bow;
         std::optional<ZoneState> zone;
         std::optional<PeriodicState> periodic;
+        std::uint64_t pending_clear_at_ms = 0;
         std::uint8_t last_pos = 0;
     };
 
