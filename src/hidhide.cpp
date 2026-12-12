@@ -86,13 +86,19 @@ bool contains_ci(const std::vector<std::wstring>& list, const std::wstring& valu
 } // namespace
 
 bool is_hidhide_installed() noexcept {
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\HidHide",
-                      0, KEY_READ, &key) == ERROR_SUCCESS) {
-        RegCloseKey(key);
+    // Verify the HidHide control device actually exists (ERROR_FILE_NOT_FOUND means
+    // uninstalled or pending reboot; ERROR_ACCESS_DENIED/SHARING_VIOLATION means installed).
+    HANDLE h = CreateFileW(
+        L"\\\\.\\HidHide",
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
         return true;
     }
-    return false;
+    const DWORD err = GetLastError();
+    return err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND;
 }
 
 std::vector<std::wstring> find_kunpeng_gamepad_nodes(

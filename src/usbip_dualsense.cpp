@@ -356,13 +356,9 @@ bool trigger_effect_zones(const std::array<std::uint8_t, 11>& effect,
 } // namespace
 
 bool is_usbip_driver_installed() noexcept {
-    HKEY key = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\usbip2_ude",
-                      0, KEY_READ, &key) == ERROR_SUCCESS) {
-        RegCloseKey(key);
-        return true;
-    }
-    return false;
+    // Check the live VHCI device interface rather than only the Services registry key,
+    // which can linger after uninstall until reboot.
+    return !find_vhci_device_path().empty();
 }
 
 bool is_virtual_dualsense_present() noexcept {

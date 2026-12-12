@@ -25,14 +25,18 @@ Designed to use minimal disk, RAM, and CPU:
   - Runs quietly in the Windows system tray with live toggles for Auto-Bridge, Adaptive Triggers, Grip Rumble, Shoulder Haptics, USB Audio Haptics, strength presets, and Start with Windows.
   - Supports `--cli`, `--devices`, and command-line flags for headless usage.
 
-## Prerequisites
-1. Put your **Beitong Kunpeng 70** in **XInput mode** and close Beitong Zhikong / Gamepad Assistant if it holds the HID control interface.
-2. Install the two required open-source Windows drivers (if not already installed):
-   - **[HidHide](https://github.com/nefarius/HidHide/releases)** — hides the physical XInput device from games while allowing `BeitongSenseBridge.exe` to read it.
-   - **[usbip-win2](https://github.com/vadimgrn/usbip-win2/releases)** (`usbip2_ude` UDE driver) — attaches the local virtual DualSense USB device.
+## Installation (All-in-One Installer)
+Run **`BeitongSenseBridge-Setup-1.0.0.exe`**:
+- Installs the ~245 KB native `BeitongSenseBridge.exe` runtime (zero `.NET` / Go / extra DLLs on disk).
+- Automatically checks for and silently installs the required Microsoft-signed Windows kernel drivers only if missing (and deletes the temporary setup payloads afterward):
+  - **[HidHide 1.5.230](https://github.com/nefarius/HidHide/releases)** — hides the physical XInput pad from games so you don't get double inputs.
+  - **[usbip-win2 0.9.8.0](https://github.com/OSSign/vadimgrn--usbip-win2/releases)** (`usbip2_ude` client driver) — attaches the local virtual PS5 DualSense USB device.
+- Optional **Start at Windows logon (elevated, no UAC prompt)** task so you never get UAC popups when your controller connects.
+
+> Put your **Beitong Kunpeng 70** in **XInput mode** and close Beitong Zhikong / Gamepad Assistant if it holds the HID control interface.
 
 ## Usage
-- **Tray mode (default)**: double-click `BeitongSenseBridge.exe`. Right-click (or left-click) the tray icon to toggle features, adjust grip/shoulder strength, or enable Start with Windows.
+- **Tray mode (default)**: launch **BeitongSenseBridge** from the Start Menu (or double-click `BeitongSenseBridge.exe`). Right-click (or left-click) the tray icon to toggle features, adjust grip/shoulder strength, or open the log.
 - **CLI / headless mode**:
   ```powershell
   .\BeitongSenseBridge.exe --cli
@@ -54,17 +58,21 @@ Designed to use minimal disk, RAM, and CPU:
   -h, --help               Show help
   ```
 
-> **Note on UAC**: When bridging starts, Windows requires a one-time Administrator approval to cycle the Kunpeng USB port so games drop existing XInput handles (`IOCTL_USB_HUB_CYCLE_PORT`). If you run `BeitongSenseBridge.exe` elevated (or via an elevated Scheduled Task at logon), no UAC prompt is needed.
-
 ## Building from Source
 
-### With Zig (recommended — zero IDE required)
+### Build the App (with Zig — zero IDE required)
 ```powershell
 .\build.ps1 -RunTests
 ```
 Pass `-Zig path\to\zig.exe` if Zig is not in `PATH`. Output: `build\BeitongSenseBridge.exe`.
 
-### With CMake (MSVC / Clang / MinGW)
+### Build the All-in-One Installer (requires Zig + Inno Setup 6)
+```powershell
+.\installer\build-installer.ps1
+```
+Automatically builds `BeitongSenseBridge.exe`, runs unit tests, downloads & SHA-256 verifies the official signed `HidHide` and `usbip-win2` driver installers into `build\prerequisites\`, and compiles `build\BeitongSenseBridge-Setup-1.0.0.exe`.
+
+### Build with CMake (MSVC / Clang / MinGW)
 ```powershell
 cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release

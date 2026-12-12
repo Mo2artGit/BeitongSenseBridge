@@ -1,0 +1,18 @@
+BeitongSenseBridge Third-Party Licenses & Notices
+=================================================
+
+1. HidHide (v1.5.230)
+   Copyright (c) Nefarius Software Solutions e.U.
+   Source: https://github.com/nefarius/HidHide
+   License: MIT License (bundled official signed installer)
+
+2. usbip-win2 (v0.9.8.0)
+   Copyright (c) Vadym Hrynchyshyn and contributors
+   Source: https://github.com/vadimgrn/usbip-win2
+   Signed release: https://github.com/OSSign/vadimgrn--usbip-win2
+   License: GNU General Public License v2.0 (bundled official signed installer)
+
+3. Reference Projects
+   - KunpengHaptics (https://github.com/gray-raven-star/KunpengHaptics, GPL-3.0)
+   - ApexSenseBridge (https://github.com/ReynArts/ApexSenseBridge, GPL-3.0)
+   - VIIPER (https://github.com/Alia5/VIIPER, GPL-3.0)
