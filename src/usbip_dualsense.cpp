@@ -19,6 +19,10 @@
 namespace bsb {
 namespace {
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
 constexpr std::uint16_t kDualSenseVid = 0x054C;
 constexpr std::uint16_t kDualSensePid = 0x0CE6;
 constexpr std::uint16_t kUsbipVersion = 0x0111;
@@ -601,6 +605,7 @@ bool NativeUsbipDualSense::start(bool enable_audio_haptics,
     const std::uint16_t port = ntohs(addr.sin_port);
 
     listen_sock_ = static_cast<std::uintptr_t>(ls);
+    input_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     stop_requested_.store(false, std::memory_order_release);
     running_.store(true, std::memory_order_release);
 
@@ -641,10 +646,15 @@ void NativeUsbipDualSense::stop() noexcept {
         iso_queue_.clear();
     }
     iso_cv_.notify_all();
-    input_cv_.notify_all();
+    if (input_event_) SetEvent(static_cast<HANDLE>(input_event_));
 
     if (iso_thread_.joinable()) iso_thread_.join();
     if (server_thread_.joinable()) server_thread_.join();
+
+    if (input_event_) {
+        CloseHandle(static_cast<HANDLE>(input_event_));
+        input_event_ = nullptr;
+    }
 
     on_hid_ = {};
     on_audio_ = {};
@@ -660,8 +670,8 @@ void NativeUsbipDualSense::set_input(const DualSenseInput& input) noexcept {
             changed = true;
         }
     }
-    if (changed) {
-        input_cv_.notify_one();
+    if (changed && input_event_) {
+        SetEvent(static_cast<HANDLE>(input_event_));
     }
 }
 
@@ -807,6 +817,10 @@ void NativeUsbipDualSense::server_loop() noexcept {
 }
 
 void NativeUsbipDualSense::handle_connection(std::uintptr_t sock_id) noexcept {
+    const int prev_prio = GetThreadPriority(GetCurrentThread());
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    HANDLE hi_timer = CreateWaitableTimerExW(
+        nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     const SOCKET s = static_cast<SOCKET>(sock_id);
     {
         std::lock_guard lock(sock_write_mutex_);
@@ -814,6 +828,11 @@ void NativeUsbipDualSense::handle_connection(std::uintptr_t sock_id) noexcept {
     }
 
     auto cleanup = [&]() noexcept {
+        if (hi_timer) {
+            CloseHandle(hi_timer);
+            hi_timer = nullptr;
+        }
+        SetThreadPriority(GetCurrentThread(), prev_prio);
         {
             std::lock_guard lock(iso_mutex_);
             iso_queue_.clear();
@@ -1013,24 +1032,31 @@ void NativeUsbipDualSense::handle_connection(std::uintptr_t sock_id) noexcept {
                 if (!send_locked(sock_id, wire_buf.data(), wire_buf.size())) break;
             }
         } else if (dir == kDirIn && ep == 4) {
-            // Pace Interrupt IN to bInterval=4ms (250 Hz), waking early (min 1ms) on state change.
+            // Immediate wakeup (<0.1 ms) on state change via input_event_ (min 500 us spacing),
+            // or paced 4 ms (250 Hz) when idle via high-resolution waitable timer.
             {
                 std::unique_lock lock(state_mutex_);
                 const auto now = std::chrono::steady_clock::now();
                 if (last_input_sent_at_.time_since_epoch().count() != 0) {
-                    const auto min_next = last_input_sent_at_ + std::chrono::milliseconds(1);
+                    const auto min_next = last_input_sent_at_ + std::chrono::microseconds(500);
                     const auto idle_next = last_input_sent_at_ + std::chrono::milliseconds(4);
-                    if (input_version_ == last_sent_input_version_ && now < idle_next) {
-                        input_cv_.wait_until(lock, idle_next, [&] {
-                            return stop_requested_.load(std::memory_order_acquire) ||
-                                   input_version_ != last_sent_input_version_;
-                        });
-                    }
-                    const auto after = std::chrono::steady_clock::now();
-                    if (!stop_requested_.load(std::memory_order_acquire) && after < min_next) {
-                        input_cv_.wait_until(lock, min_next, [&] {
-                            return stop_requested_.load(std::memory_order_acquire);
-                        });
+                    if (input_version_ == last_sent_input_version_ && now < idle_next && hi_timer && input_event_) {
+                        const auto rem_us = std::chrono::duration_cast<std::chrono::microseconds>(idle_next - now).count();
+                        lock.unlock();
+                        LARGE_INTEGER due{};
+                        due.QuadPart = -(rem_us * 10LL);
+                        SetWaitableTimer(hi_timer, &due, 0, nullptr, nullptr, FALSE);
+                        const HANDLE hs[2] = {hi_timer, static_cast<HANDLE>(input_event_)};
+                        WaitForMultipleObjects(2, hs, FALSE, 8);
+                        lock.lock();
+                    } else if (now < min_next && hi_timer) {
+                        const auto rem_us = std::chrono::duration_cast<std::chrono::microseconds>(min_next - now).count();
+                        lock.unlock();
+                        LARGE_INTEGER due{};
+                        due.QuadPart = -(rem_us * 10LL);
+                        SetWaitableTimer(hi_timer, &due, 0, nullptr, nullptr, FALSE);
+                        WaitForSingleObject(hi_timer, 2);
+                        lock.lock();
                     }
                 }
                 last_sent_input_version_ = input_version_;

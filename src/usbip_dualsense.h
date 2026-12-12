@@ -100,7 +100,7 @@ private:
 
     // Input & DualSense device state
     std::mutex state_mutex_;
-    std::condition_variable input_cv_;
+    void* input_event_ = nullptr; // Win32 HANDLE
     DualSenseInput input_{};
     std::uint64_t input_version_ = 0;
     std::uint64_t last_sent_input_version_ = 0;

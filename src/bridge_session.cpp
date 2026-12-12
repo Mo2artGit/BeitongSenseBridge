@@ -57,8 +57,33 @@ bool apply_trigger_cmd(KunpengController& ctrl, const ForceTriggerCommand& cmd) 
     }
 }
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+struct HighResTimer {
+    HANDLE handle = nullptr;
+    HighResTimer() noexcept {
+        handle = CreateWaitableTimerExW(
+            nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (!handle) {
+            handle = CreateWaitableTimerW(nullptr, TRUE, nullptr);
+        }
+    }
+    ~HighResTimer() {
+        if (handle) CloseHandle(handle);
+    }
+    void arm_us(std::int64_t microseconds) const noexcept {
+        if (!handle) return;
+        LARGE_INTEGER due{};
+        due.QuadPart = -(microseconds * 10LL); // relative 100ns units
+        SetWaitableTimer(handle, &due, 0, nullptr, nullptr, FALSE);
+    }
+};
+
 struct SharedFeedback {
     std::mutex mutex;
+    HANDLE wake_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     std::array<std::array<std::uint8_t, 11>, 2> pending_triggers{};
     std::array<bool, 2> trigger_dirty{false, false};
     std::array<std::uint8_t, 2> rumble{};
@@ -66,27 +91,41 @@ struct SharedFeedback {
     DualSenseAudioWaveform audio{};
     bool audio_fresh = false;
 
+    ~SharedFeedback() {
+        if (wake_event) CloseHandle(wake_event);
+    }
+
     void on_hid(const DualSenseHidFeedback& fb) noexcept {
-        std::lock_guard lock(mutex);
-        if (fb.has_left_trigger()) {
-            pending_triggers[0] = fb.left_trigger;
-            trigger_dirty[0] = true;
+        bool wake = false;
+        {
+            std::lock_guard lock(mutex);
+            if (fb.has_left_trigger()) {
+                pending_triggers[0] = fb.left_trigger;
+                trigger_dirty[0] = true;
+                wake = true;
+            }
+            if (fb.has_right_trigger()) {
+                pending_triggers[1] = fb.right_trigger;
+                trigger_dirty[1] = true;
+                wake = true;
+            }
+            if (fb.has_rumble_update()) {
+                rumble[0] = fb.rumble_left;
+                rumble[1] = fb.rumble_right;
+                rumble_at = GetTickCount64();
+                wake = true;
+            }
         }
-        if (fb.has_right_trigger()) {
-            pending_triggers[1] = fb.right_trigger;
-            trigger_dirty[1] = true;
-        }
-        if (fb.has_rumble_update()) {
-            rumble[0] = fb.rumble_left;
-            rumble[1] = fb.rumble_right;
-            rumble_at = GetTickCount64();
-        }
+        if (wake && wake_event) SetEvent(wake_event);
     }
 
     void on_audio(const DualSenseAudioWaveform& wf) noexcept {
-        std::lock_guard lock(mutex);
-        audio = wf;
-        audio_fresh = true;
+        {
+            std::lock_guard lock(mutex);
+            audio = wf;
+            audio_fresh = true;
+        }
+        if (wake_event) SetEvent(wake_event);
     }
 };
 
@@ -429,7 +468,13 @@ bool BridgeSession::run_single_session() noexcept {
         publish_status(BridgeState::Connected, ready_msg, product, has_shoulders);
     }
 
-    // Main 250 Hz low-latency bridge loop (zero steady-state heap allocations)
+    // Main adaptive 500 Hz (2 ms active) / 125 Hz (8 ms idle) low-latency bridge loop.
+    // Uses a high-resolution waitable timer + instant feedback wakeup event with zero
+    // steady-state heap allocations and no global timeBeginPeriod(1) power penalty.
+    HighResTimer loop_timer;
+    const int prev_priority = GetThreadPriority(GetCurrentThread());
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+
     AdaptiveTriggerEngine trigger_engine;
     std::array<std::uint8_t, 2> applied_shoulders{};
     std::array<ULONGLONG, 2> shoulder_written_at{};
@@ -437,6 +482,8 @@ bool BridgeSession::run_single_session() noexcept {
     ULONGLONG grip_written_at = 0;
     std::array<std::array<float, 2>, 8> haptic_frames{};
     ULONGLONG last_audio_at = 0;
+    DWORD last_packet_num = 0;
+    ULONGLONG last_activity_at = GetTickCount64();
     bool triggers_were_enabled = enable_triggers_.load(std::memory_order_relaxed);
     std::string runtime_error;
 
@@ -448,14 +495,18 @@ bool BridgeSession::run_single_session() noexcept {
             break;
         }
 
+        const ULONGLONG now = GetTickCount64();
+        if (xstate.dwPacketNumber != last_packet_num) {
+            last_packet_num = xstate.dwPacketNumber;
+            last_activity_at = now;
+        }
+
         const auto& gp = xstate.Gamepad;
         const XInputPadState pad{
             gp.sThumbLX, gp.sThumbLY, gp.sThumbRX, gp.sThumbRY,
             gp.bLeftTrigger, gp.bRightTrigger, gp.wButtons
         };
         virtual_ds.set_input(map_xinput_to_dualsense(pad));
-
-        const ULONGLONG now = GetTickCount64();
 
         // Snapshot latest feedback under short lock
         std::array<std::array<std::uint8_t, 11>, 2> new_triggers{};
@@ -565,8 +616,20 @@ bool BridgeSession::run_single_session() noexcept {
             grip_written_at = now;
         }
 
-        Sleep(4); // 250 Hz tick
+        // 2 ms (500 Hz) while active or receiving audio haptics; 8 ms (125 Hz) when idle > 2 s.
+        // Wakes immediately (<0.1 ms) whenever DualSense trigger/rumble/audio feedback arrives.
+        const bool active = ((now - last_activity_at) < 2000u) || native_audio || grips_active;
+        const std::int64_t wait_us = active ? 2000LL : 8000LL;
+        if (loop_timer.handle && feedback.wake_event) {
+            loop_timer.arm_us(wait_us);
+            const HANDLE handles[2] = {loop_timer.handle, feedback.wake_event};
+            WaitForMultipleObjects(2, handles, FALSE, 16);
+        } else {
+            Sleep(active ? 2 : 8);
+        }
     }
+
+    SetThreadPriority(GetCurrentThread(), prev_priority);
 
     // Clean teardown in strict order
     controller.reset_all();
